@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import Link from 'next/link'
 import { ArrowLeft, ArrowRight, Command, Eye, EyeOff, KeyRound, LockKeyhole, Mail } from 'lucide-react'
+import { fitsPasswordLimit, passwordLengthMessage } from '@/lib/password-policy'
 import { ApiError, workspaceService } from '@/lib/services'
 import { message, Notice } from './shared'
 
@@ -29,6 +30,7 @@ export function AuthScreen({ mode }: { mode: AuthMode }) {
     event.preventDefault()
     if (submitting.current) return
     setState({})
+    if (register && !emailAction && !fitsPasswordLimit(password)) { setState({ error: passwordLengthMessage }); return }
     if (register && !emailAction && password !== confirmation) { setState({ error: 'The passwords do not match.' }); return }
     submitting.current = true
     setBusy(true)

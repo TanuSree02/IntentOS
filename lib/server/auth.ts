@@ -1,7 +1,9 @@
 import { z } from 'zod'
+import { fitsPasswordLimit, passwordLengthMessage } from '../password-policy'
 import { classifyAuthFailure } from './auth-errors'
 import { authClient, database, dbError, HttpError, sharedWorkspace, signedIn, workspaceAccess, type Profile } from './supabase'
 
+const newPassword = z.string().min(8).refine(fitsPasswordLimit, passwordLengthMessage)
 const credentials = z.object({ email: z.email().max(254), password: z.string().min(1).max(128) })
 export const siteUrl = () => {
   const url = process.env.APP_URL
@@ -63,7 +65,7 @@ export async function authRequest(action: string, method: string, body: unknown)
     return { user: await userProfile(auth, data.user.id, data.user.email) }
   }
   if (action === 'register') {
-    const { email, password } = credentials.extend({ password: z.string().min(8).max(128) }).parse(body)
+    const { email, password } = credentials.extend({ password: newPassword }).parse(body)
     const { data, error } = await auth.auth.signUp({ email, password, options: { emailRedirectTo: `${siteUrl()}/auth/callback` } })
     if (error) authFailure(error)
     return data.session && data.user ? { user: await userProfile(auth, data.user.id, data.user.email) } : { confirmationRequired: true }
@@ -93,7 +95,7 @@ export async function authRequest(action: string, method: string, body: unknown)
   }
   if (action === 'update-password') {
     await signedIn()
-    const { password } = z.object({ password: z.string().min(8).max(128) }).parse(body)
+    const { password } = z.object({ password: newPassword }).parse(body)
     const { error } = await auth.auth.updateUser({ password })
     if (error) authFailure(error)
     await auth.auth.signOut({ scope: 'local' })
