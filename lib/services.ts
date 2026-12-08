@@ -3,7 +3,8 @@ export type PermissionDecision = 'allowed' | 'denied' | 'approval_required' | 'p
 export type WorkflowStatus = 'pending' | 'running' | 'completed' | 'failed' | 'awaiting_approval' | 'retrying' | 'skipped' | 'blocked' | 'cancelled'
 export type ExecutionStatus = WorkflowStatus
 
-export interface User { id: string; name: string; email: string; role: Role; active?: boolean; demo?: boolean }
+export type WorkspaceAccess = 'ready' | 'requestable' | 'requested' | 'restricted' | 'verify_email' | 'setup_pending'
+export interface User { id: string; name: string; email: string; role: Role; active?: boolean; demo?: boolean; access?: WorkspaceAccess }
 export interface Permission { operation: string; role: Role; decision: PermissionDecision }
 export interface Intent { id: string; objective: string; createdAt: string; workflowId?: string; interpretation?: string; parameters?: Record<string, unknown> }
 export interface WorkflowStep { id: string; workflowId: string; name: string; status: WorkflowStatus; dependencies: string[]; durationMs?: number; input?: unknown; output?: unknown; verification?: string; error?: string }
@@ -56,7 +57,7 @@ export interface Integration {
 }
 
 export class ApiError extends Error {
-  constructor(public status: number, message: string) {
+  constructor(public status: number, message: string, public code?: string, public requestId?: string) {
     super(message)
     this.name = 'ApiError'
   }
@@ -77,11 +78,11 @@ export async function request<T>(path: string, init?: RequestInit, timeoutMs = 1
       headers: { 'content-type': 'application/json', ...init?.headers },
     })
     if (!response.ok) {
-      const body: { message?: string } | null = await response.json().catch(() => null)
+      const body: { message?: string; code?: string; requestId?: string } | null = await response.json().catch(() => null)
       const message = response.status === 403 ? 'Permission denied. ' + (body?.message ?? 'Your role cannot perform this action.') :
         response.status === 401 ? 'Sign in to continue.' :
         body?.message ?? `Request failed (${response.status}).`
-      throw new ApiError(response.status, message)
+      throw new ApiError(response.status, message, body?.code, body?.requestId)
     }
     return await response.json() as T
   } catch (error) {
@@ -128,6 +129,8 @@ export const workspaceService = {
   events: () => request<ExecutionEvent[]>('/activity'),
   notifications: () => request<{ id: string; title: string; message: string }[]>('/notifications'),
   session: () => request<User | null>('/auth/session'),
+  requestDemoAccess: () => request<{ access: 'requested' }>('/auth/request-demo-access', write({})),
+  resendConfirmation: (email: string) => request<{ accepted: boolean }>('/auth/resend-confirmation', write({ email })),
   authenticate: (mode: 'login' | 'register', email: string, password: string) =>
     request<{ user?: User; confirmationRequired?: boolean }>(`/auth/${mode}`, write({ email, password })),
   signOut: () => request<{ signedOut: boolean }>('/auth/logout', write({})),

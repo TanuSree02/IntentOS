@@ -1,5 +1,6 @@
 import { createServerClient } from '@supabase/ssr'
 import { NextResponse, type NextRequest } from 'next/server'
+import { boundedFetch } from '@/lib/server/bounded-fetch'
 
 export async function proxy(request: NextRequest) {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL
@@ -7,6 +8,7 @@ export async function proxy(request: NextRequest) {
   if (!url || !key) return NextResponse.redirect(new URL('/login', request.url))
   let response = NextResponse.next({ request })
   const client = createServerClient(url, key, {
+    global: { fetch: boundedFetch },
     cookieOptions: { httpOnly: true, sameSite: 'lax', secure: request.nextUrl.protocol === 'https:' },
     cookies: {
       getAll: () => request.cookies.getAll(),
@@ -17,9 +19,11 @@ export async function proxy(request: NextRequest) {
       },
     },
   })
-  const { data } = await client.auth.getUser()
+  const { data, error } = await client.auth.getUser()
   if (data.user) return response
-  const redirect = NextResponse.redirect(new URL('/login', request.url))
+  const login = new URL('/login', request.url)
+  if (error && (error.status === 0 || error.status === 429 || (error.status ?? 0)>=500)) login.searchParams.set('error','auth_unavailable')
+  const redirect = NextResponse.redirect(login)
   response.cookies.getAll().forEach((cookie) => redirect.cookies.set(cookie))
   return redirect
 }

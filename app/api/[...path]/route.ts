@@ -47,7 +47,7 @@ async function handle(request:Request,{params}:Context) {
     }
     return response instanceof Response ? response : Response.json(response,{headers})
   } catch (error) {
-    if (error instanceof HttpError) return Response.json({message:error.message},{status:error.status,headers})
+    if (error instanceof HttpError) return Response.json({message:error.message,code:error.code,requestId:error.requestId},{status:error.status,headers})
     if (error instanceof z.ZodError) return Response.json({message:`Invalid request. ${error.issues[0]?.path.join('.') || 'Input'}: ${error.issues[0]?.message ?? 'Check the fields.'}`},{status:400,headers})
     console.error('IntentOS API request failed',path[0],error instanceof Error ? error.name : 'UnknownError')
     return Response.json({message:'Unexpected server error. Please try again.'},{status:500,headers})

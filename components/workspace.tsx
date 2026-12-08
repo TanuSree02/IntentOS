@@ -6,7 +6,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ArrowRight, Bell, ChevronRight, Command, Menu, Moon, PanelLeftClose, PanelLeftOpen, Search, Sparkles, Sun, UserRound } from 'lucide-react'
 import { motion, useReducedMotion } from 'framer-motion'
 import { sections, suggestions } from '@/lib/navigation'
-import { intentService, workspaceService, type ApprovalRequest } from '@/lib/services'
+import { intentService, workspaceService, type ApprovalRequest, type WorkspaceAccess } from '@/lib/services'
 import { date, Dialog, message, Notice, Payload, ResourceState, useResource } from './shared'
 import { Overview } from './overview'
 import { IntentCenter, WorkflowStudio } from './workflow'
@@ -86,7 +86,9 @@ export function Workspace({ children }: { children: ReactNode }) {
       <div className="page-scroll"><motion.div key={current.slug} className="page-wrap" initial={reduceMotion ? false : { opacity: .9, y: 5 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: .16 }}>
         <div className="page-title-row"><div><h1>{current.label}</h1><p>{current.description}</p></div>
           {current.slug === '' && <Link className="button-outline" href="/intent"><Sparkles size={15} /> Open command center <ArrowRight size={14} /></Link>}</div>
-        {session.data?.active === false ? <section className="panel settings-body"><h2>Workspace access pending</h2><p>A workspace administrator must activate your account before you can access business records.</p></section> :
+        {session.error ? <section className="panel settings-body"><h2>Workspace could not load</h2><Notice error={session.error.message} />
+          <button className="button-outline" onClick={session.reload}>Retry workspace check</button></section> :
+        session.data?.active === false ? <PendingWorkspace access={session.data.access} reload={session.reload} /> :
         current.slug === '' ? <Overview submit={send} /> : current.slug === 'intent' ? <IntentCenter draft={draft} consume={() => setDraft(undefined)} /> :
           current.slug === 'workflows' ? <WorkflowStudio /> : current.slug === 'settings' ? <Settings light={light} theme={theme} demo={session.data?.demo === true} /> : <Records key={current.slug} section={current.slug} />}
       </motion.div></div>
@@ -101,6 +103,37 @@ export function Workspace({ children }: { children: ReactNode }) {
       <Notice error={sessionError} />
     </Dialog>}
   </div>
+}
+
+function PendingWorkspace({ access, reload }: { access?: WorkspaceAccess; reload: () => void }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [requested, setRequested] = useState(false)
+  const pending = requested || access === 'requested'
+
+  async function requestAccess() {
+    setBusy(true)
+    setError('')
+    try {
+      await workspaceService.requestDemoAccess()
+      setRequested(true)
+    } catch (failure) { setError(message(failure)) }
+    finally { setBusy(false) }
+  }
+
+  return <section className="panel settings-body">
+    <h2>Workspace access pending</h2>
+    <p>{access === 'verify_email' ? 'Confirm your email before requesting a workspace.' :
+      pending ? 'Your demo access request is waiting for operator review.' :
+      access === 'setup_pending' ? 'Demo access requests are being set up. Contact the workspace operator or check again later.' :
+      access === 'requestable' ? 'Request a personal demo workspace with synthetic business records.' :
+      'Contact the workspace operator to review access for this account.'}</p>
+    <Notice error={error} />
+    <div className="button-row">
+      {access === 'requestable' && !pending && <button className="button-primary" onClick={() => void requestAccess()} disabled={busy}>{busy ? 'Submitting…' : 'Request demo access'}</button>}
+      <button className="button-outline" onClick={reload}>Check access again</button>
+    </div>
+  </section>
 }
 
 function Notifications({ close, reviewer }: { close: () => void; reviewer: boolean }) {

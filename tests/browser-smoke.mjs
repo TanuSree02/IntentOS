@@ -19,13 +19,23 @@ const sharedWorkspace = '00000000-0000-0000-0000-000000000000'
 let demoSignup = false
 let emailVerified = false
 let passwordUpdated = false
+let emailFailure = false
+let legacyPending = false
+let demoRequested = false
 const provider = createServer(async (request, response) => {
   const endpoint = new URL(request.url, 'http://localhost')
   response.setHeader('content-type', 'application/json')
-  if (endpoint.pathname === '/auth/v1/signup') {
+  if (endpoint.pathname === '/auth/v1/signup' && emailFailure) {
+    response.statusCode = 500
+    response.setHeader('sb-request-id','fixture-email-request')
+    response.end(JSON.stringify({ code:500, msg:'Error sending confirmation email' }))
+  } else if (endpoint.pathname === '/auth/v1/signup') {
     demoSignup = true
     assert.match(endpoint.searchParams.get('redirect_to'), /\/auth\/callback$/)
     response.end(JSON.stringify({ ...actor, confirmed_at: null, email_confirmed_at: null }))
+  } else if (endpoint.pathname === '/auth/v1/resend') {
+    assert.match(endpoint.searchParams.get('redirect_to'), /\/auth\/callback$/)
+    response.end('{}')
   } else if (endpoint.pathname === '/auth/v1/recover') {
     assert.match(endpoint.searchParams.get('redirect_to'), /\/auth\/callback\?recovery=1$/)
     response.end('{}')
@@ -47,9 +57,16 @@ const provider = createServer(async (request, response) => {
     response.statusCode = 204
     response.end()
   } else if (endpoint.pathname === '/rest/v1/profiles') {
-    response.end(JSON.stringify(demoSignup ? { ...profile, role: 'employee', active: false } : profile))
+    response.end(JSON.stringify(demoSignup || legacyPending ? { ...profile, role: 'employee', active: false } : profile))
   } else if (endpoint.pathname === '/rest/v1/rpc/intentos_provision_demo') {
-    response.end(JSON.stringify(demoSignup ? (emailVerified ? actor.id : null) : sharedWorkspace))
+    response.end(JSON.stringify(legacyPending ? null : demoSignup ? (emailVerified ? actor.id : null) : sharedWorkspace))
+  } else if (endpoint.pathname === '/rest/v1/rpc/intentos_demo_access_request' && legacyPending) {
+    const chunks = []
+    for await (const chunk of request) chunks.push(chunk)
+    const { actor: requestingUser, submit } = JSON.parse(Buffer.concat(chunks).toString())
+    assert.equal(requestingUser,actor.id)
+    demoRequested ||= submit
+    response.end(JSON.stringify(demoRequested ? 'requested' : 'requestable'))
   } else if (endpoint.pathname === '/rest/v1/rpc/intentos_can') {
     const chunks = []
     for await (const chunk of request) chunks.push(chunk)
@@ -189,6 +206,15 @@ try {
   await mobile.getByRole('link', { name:'Intent Command Center', exact:true }).click()
   await mobile.getByRole('heading', { name:'Intent Command Center',level:1 }).waitFor()
   const signup = await browser.newPage()
+  emailFailure = true
+  const smtpFailure = await signup.request.post(base + '/api/auth/register',{data:{email:actor.email,password:'integration-fixture'}})
+  assert.equal(smtpFailure.status(),503)
+  assert.deepEqual(await smtpFailure.json(),{
+    message:'IntentOS could not send the authentication email. Ask the workspace operator to check email delivery, then try again.',
+    code:'auth_email_delivery', requestId:'fixture-email-request',
+  })
+  emailFailure = false
+  assert.equal((await signup.request.post(base + '/api/auth/resend-confirmation',{data:{email:actor.email}})).status(),200)
   await signup.goto(base + '/register')
   await signup.getByLabel('Email address').fill(actor.email)
   await signup.getByLabel('Password', { exact: true }).fill('integration-fixture')
@@ -224,6 +250,16 @@ try {
   await signup.getByText('Password updated.',{exact:true}).waitFor()
   assert.equal(passwordUpdated,true)
   assert.equal(await (await signup.request.get(base + '/api/auth/session')).json(),null)
+  legacyPending = true
+  const legacy = await browser.newPage()
+  await signIn(legacy)
+  await legacy.getByText('Workspace access pending',{exact:true}).waitFor()
+  await legacy.getByRole('button',{name:'Request demo access'}).click()
+  await legacy.getByText('Your demo access request is waiting for operator review.').waitFor()
+  await legacy.reload()
+  await legacy.getByText('Your demo access request is waiting for operator review.').waitFor()
+  assert.equal((await legacy.request.get(base+'/api/orders')).status(),403)
+  console.log('Passed actionable email errors and a persisted legacy demo request without automatic access using isolated responses.')
   console.log('Passed email registration, PKCE confirmation, demo access, recovery and post-reset sign-out with isolated Auth responses.')
   console.log('Passed protected routes, login/cookie persistence, CSRF rejection, workflow UI with isolated responses, logout, and mobile navigation.')
 } catch (error) {

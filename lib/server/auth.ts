@@ -1,33 +1,55 @@
 import { z } from 'zod'
-import { authClient, database, HttpError, sharedWorkspace, signedIn, workspaceAccess, type Profile } from './supabase'
+import { classifyAuthFailure } from './auth-errors'
+import { authClient, database, dbError, HttpError, sharedWorkspace, signedIn, workspaceAccess, type Profile } from './supabase'
 
 const credentials = z.object({ email: z.email().max(254), password: z.string().min(1).max(128) })
 export const siteUrl = () => {
   const url = process.env.APP_URL
   if (!url) throw new HttpError(503, 'Set APP_URL to enable email confirmation and password recovery.')
-  return url.replace(/\/$/, '')
+  try {
+    const origin = new URL(url)
+    if (origin.username || origin.password || origin.pathname !== '/' || origin.search || origin.hash ||
+        (origin.protocol !== 'https:' && !(origin.protocol === 'http:' && ['localhost','127.0.0.1'].includes(origin.hostname)))) {
+      throw new Error('Invalid site origin')
+    }
+    return origin.origin
+  } catch {
+    throw new HttpError(503, 'APP_URL must be the exact site origin. Check the deployment settings.', 'invalid_app_url')
+  }
 }
 
-function authFailure(error: { status?: number; code?: string }) {
-  if (error.status === 429) throw new HttpError(429, 'Too many authentication requests. Try again shortly.')
-  if ((error.status ?? 0) >= 500 || error.status === 0) throw new HttpError(503, 'Supabase Auth is temporarily unavailable.')
-  const notes: Record<string, string> = {
-    email_not_confirmed: 'Confirm your email before signing in.',
-    weak_password: 'Choose a stronger password.',
-    same_password: 'Choose a different password.',
+async function demoAccessRequest(db: ReturnType<typeof database>, actor: string, submit: boolean) {
+  const { data, error } = await db.rpc('intentos_demo_access_request', { actor, submit })
+  if (error?.code === 'PGRST202') {
+    if (!submit) return 'setup_pending'
+    throw new HttpError(503, 'Demo access requests are not configured. Ask the operator to apply migration 005.', 'demo_requests_unavailable')
   }
-  throw new HttpError(400, notes[error.code ?? ''] ?? 'Authentication failed. Check your credentials and try again.')
+  dbError(error)
+  return z.enum(['requestable','requested','restricted','verify_email']).parse(data)
 }
 
 async function userProfile(auth: Awaited<ReturnType<typeof authClient>>, id: string, email?: string) {
   const { data } = await auth.from('profiles').select('id,name,role,active').eq('id', id).single<Pick<Profile, 'id' | 'name' | 'role' | 'active'>>()
   if (!data) throw new HttpError(503, 'Workspace profile unavailable. Check that database migrations are applied.')
-  const workspace = await workspaceAccess(database(), id)
-  return { ...data, active: workspace !== null, demo: workspace !== null && workspace !== sharedWorkspace, email: email ?? '' }
+  const db = database()
+  const workspace = await workspaceAccess(db, id)
+  const access = workspace ? 'ready' : await demoAccessRequest(db,id,false)
+  return { ...data, access, active: workspace !== null, demo: workspace !== null && workspace !== sharedWorkspace, email: email ?? '' }
 }
 
 export async function authRequest(action: string, method: string, body: unknown) {
-  const auth = await authClient()
+  let upstreamRequestId: string | undefined
+  const auth = await authClient((response) => {
+    const id = response.headers.get('sb-request-id') ?? response.headers.get('x-request-id')
+    if (id && /^[a-zA-Z0-9_-]{1,100}$/.test(id)) upstreamRequestId=id
+  })
+  const authFailure = (error: Parameters<typeof classifyAuthFailure>[0]): never => {
+    const failure=classifyAuthFailure(error)
+    console.warn('IntentOS authentication provider returned an error', {
+      action, status: error.status, category: failure.code, requestId: upstreamRequestId,
+    })
+    throw new HttpError(failure.status, failure.message, failure.code, upstreamRequestId)
+  }
   if (action === 'session' && method === 'GET') {
     const { data, error } = await auth.auth.getUser()
     if (error && (error.status === 0 || (error.status ?? 0) >= 500)) authFailure(error)
@@ -45,6 +67,18 @@ export async function authRequest(action: string, method: string, body: unknown)
     const { data, error } = await auth.auth.signUp({ email, password, options: { emailRedirectTo: `${siteUrl()}/auth/callback` } })
     if (error) authFailure(error)
     return data.session && data.user ? { user: await userProfile(auth, data.user.id, data.user.email) } : { confirmationRequired: true }
+  }
+  if (action === 'resend-confirmation') {
+    const { email } = z.object({ email: z.email().max(254) }).parse(body)
+    const { error } = await auth.auth.resend({ type:'signup', email, options:{ emailRedirectTo:`${siteUrl()}/auth/callback` } })
+    if (error && !['user_not_found','user_already_exists','email_already_confirmed'].includes(error.code ?? '')) authFailure(error)
+    return { accepted:true }
+  }
+  if (action === 'request-demo-access') {
+    const { user }=await signedIn()
+    const access=await demoAccessRequest(database(),user.id,true)
+    if (access!=='requested') throw new HttpError(403,'This account cannot request demo access. Contact the workspace operator.')
+    return { access }
   }
   if (action === 'logout') {
     const { error } = await auth.auth.signOut({ scope: 'local' })

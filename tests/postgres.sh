@@ -17,4 +17,6 @@ psql -X -h "$test_root" -p "$test_port" -U postgres -d postgres -v ON_ERROR_STOP
   -f tests/postgres-workflows.sql \
   -f tests/demo-legacy-fixtures.sql \
   -f supabase/migrations/202612080004_demo_workspaces.sql \
-  -f tests/demo-workspaces.sql
+  -f tests/demo-workspaces.sql \
+  -f supabase/migrations/202612080005_demo_access_requests.sql \
+  -f tests/demo-access-requests.sql

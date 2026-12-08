@@ -9,6 +9,7 @@ IntentOS is an intent-native business workspace for **SNH-WD-05 · WebIntentOS: 
    - [202612070002_execution.sql](supabase/migrations/202612070002_execution.sql)
    - [202612070003_approval_cancellation.sql](supabase/migrations/202612070003_approval_cancellation.sql)
    - [202612080004_demo_workspaces.sql](supabase/migrations/202612080004_demo_workspaces.sql)
+   - [202612080005_demo_access_requests.sql](supabase/migrations/202612080005_demo_access_requests.sql)
 2. Optional synthetic data for the shared workspace. Execute [seed.synthetic.sql](supabase/seed.synthetic.sql) in a separate query. The seed uses reserved `DEMO-` IDs and `example.invalid` email addresses. It populates business records only and is safe to rerun on the same demo workspace. The dashboard calculates figures from those records.
 3. In **Authentication → URL Configuration**, set **Site URL** to `http://localhost:3000` for local development. Allow both `http://localhost:3000/auth/callback` and `http://localhost:3000/auth/callback?recovery=1`. Use the exact deployed origin for the equivalent production entries. Keep the Email provider enabled. With email confirmation or recovery enabled, open the link in the same browser that initiated the flow so the PKCE code verifier is available.
 4. Add the missing values to the existing `.env.local` using [.env.example](.env.example) as a template. Preserve the existing URL and publishable key. In Supabase, copy a **secret** API key for `SUPABASE_SECRET_KEY`. In Google AI Studio, create a Gemini API key in a project with the desired free-tier quota. Set `APP_URL=http://localhost:3000` and visit exactly that origin.
@@ -51,6 +52,44 @@ returning p.id, p.demo_enrollment;
 ```
 
 The next authenticated session creates that account's synthetic data. Existing records stay in their original workspace.
+
+## Production authentication and legacy demo recovery
+
+If the workspace migration is already applied, run only [the demo access requests migration](supabase/migrations/202612080005_demo_access_requests.sql) in **Supabase → SQL Editor → New query**. Then release this code on Vercel. Keep production `APP_URL` at `https://intent-os-roan.vercel.app`, retain the two callback allowlist entries above, and keep **Confirm email** enabled. No database seed or backfill is needed.
+
+A confirmed user with an inactive legacy employee profile can select **Request demo access**. This records a request without granting access. An operator reviews requests in SQL Editor and looks up the account in **Authentication → Users**:
+
+```sql
+select r.user_id, r.requested_at
+from public.demo_access_requests r
+join public.profiles p on p.id = r.user_id
+join auth.users u on u.id = r.user_id
+where p.demo_enrollment = 'legacy' and not p.active
+  and p.role = 'employee' and u.email_confirmed_at is not null
+order by r.requested_at;
+```
+
+After reviewing the account and confirming it was not intentionally denied access, approve only the exact requested UUID:
+
+```sql
+update public.profiles p
+set demo_enrollment = 'eligible'
+from public.demo_access_requests r, auth.users u
+where p.id = r.user_id and p.id = u.id
+  and p.id = 'REPLACE_WITH_REVIEWED_USER_UUID'::uuid
+  and u.email_confirmed_at is not null
+  and p.role = 'employee' and not p.active and p.demo_enrollment = 'legacy'
+  and not exists (select 1 from public.demo_workspaces d where d.owner_id = p.id)
+returning p.id, p.demo_enrollment;
+```
+
+The user can select **Check access again**. This provisions only their synthetic workspace. Existing business data and roles do not change. Newly confirmed registrations do not need a request.
+
+### Gmail SMTP and verification mail
+
+1. Open **Supabase → Logs Explorer → Auth Logs**. Filter around the failed signup time and look for the signup request and the SMTP detail. The application includes a provider request reference when Supabase returns one. Use the delivery error to distinguish SMTP authentication, connection or TLS, sender restrictions, and provider quotas. [Supabase Auth 500 troubleshooting](https://supabase.com/kb/troubleshooting/resolving-500-status-authentication-errors-7bU5U8)
+2. In the Supabase custom SMTP settings, check that SMTP is enabled. For regular Gmail SMTP use host `smtp.gmail.com`, port `465` for implicit TLS or `587` for STARTTLS, and set both Username and Sender email to the same full Gmail address. Use a Google **app password** for that account, created after enabling 2-Step Verification. Save it only in Supabase SMTP settings. [Supabase Gmail SMTP guide](https://supabase.com/kb/troubleshooting/using-google-smtp-with-supabase-custom-smtp-ZZzU4Y) · [Google app passwords](https://support.google.com/accounts/answer/185833)
+3. Leave the Auth email rate limit at the configured value while troubleshooting. It is separate from Gmail delivery and Gmail’s own limits. Use a test inbox you control for a single signup. If the account already exists and is unconfirmed, use **Resend confirmation email** after fixing SMTP. Follow the link in the same browser, then test password recovery and check that it returns to the production site. [Supabase rate limits](https://supabase.com/docs/guides/auth/rate-limits)
 
 ## Run locally
 

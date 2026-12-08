@@ -1,10 +1,11 @@
+import { boundedFetch } from './bounded-fetch'
 import { createServerClient } from '@supabase/ssr'
 import { createClient } from '@supabase/supabase-js'
 import { cookies } from 'next/headers'
 import type { Role } from '@/lib/services'
 
 export class HttpError extends Error {
-  constructor(readonly status: number, message: string) { super(message) }
+  constructor(readonly status: number, message: string, readonly code?: string, readonly requestId?: string) { super(message) }
 }
 
 export function publicConfig() {
@@ -14,17 +15,15 @@ export function publicConfig() {
   return { url, key }
 }
 
-const boundedFetch: typeof fetch = (url, init) => {
-  const deadline = AbortSignal.timeout(8000)
-  const signal = init?.signal ? AbortSignal.any([init.signal, deadline]) : deadline
-  return fetch(url, { ...init, cache: 'no-store', signal })
-}
-
-export async function authClient() {
+export async function authClient(observeFailure?: (response: Response) => void) {
   const { url, key } = publicConfig()
   const jar = await cookies()
   return createServerClient(url, key, {
-    global: { fetch: boundedFetch },
+    global: { fetch: async (url, init) => {
+      const response = await boundedFetch(url, init)
+      if (!response.ok) observeFailure?.(response)
+      return response
+    } },
     cookieOptions: { httpOnly: true, sameSite: 'lax', secure: process.env.NODE_ENV === 'production' && process.env.APP_URL?.startsWith('https://') },
     cookies: {
       getAll: () => jar.getAll(),
@@ -50,7 +49,10 @@ export type Actor = { db: Database; reader: Awaited<ReturnType<typeof authClient
 
 export async function workspaceAccess(db: Database, userId: string) {
   const { data, error } = await db.rpc('intentos_provision_demo', { actor: userId })
-  dbError(error)
+  if (error) {
+    console.error('IntentOS workspace provisioning failed', { code: error.code || 'transport_error' })
+    throw new HttpError(503, 'Your session is valid, but IntentOS could not load or provision the workspace. Retry or contact the workspace operator.', 'workspace_provisioning_failed')
+  }
   return typeof data === 'string' ? data : null
 }
 
