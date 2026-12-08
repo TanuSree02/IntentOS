@@ -1,0 +1,12 @@
+'use client'
+
+import { createBrowserClient } from '@supabase/ssr'
+
+export function createSupabaseBrowserClient() {
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL
+  const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY
+  if (!url || !key) throw new Error('Supabase Auth has not been configured.')
+  return createBrowserClient(url, key, { isSingleton: false, auth: {
+    persistSession: false, autoRefreshToken: false, detectSessionInUrl: false,
+  } })
+}
