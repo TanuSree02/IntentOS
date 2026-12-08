@@ -15,18 +15,55 @@ const bearer = [
   'isolated-test-signature',
 ].join('.')
 const profile = { id: actor.id, role: 'manager', name: 'Test account', active: true, notifications: true, require_review: true }
-const provider = createServer((request, response) => {
+const sharedWorkspace = '00000000-0000-0000-0000-000000000000'
+let demoSignup = false
+let emailVerified = false
+let passwordUpdated = false
+const provider = createServer(async (request, response) => {
   const endpoint = new URL(request.url, 'http://localhost')
   response.setHeader('content-type', 'application/json')
-  if (endpoint.pathname === '/auth/v1/token') {
+  if (endpoint.pathname === '/auth/v1/signup') {
+    demoSignup = true
+    assert.match(endpoint.searchParams.get('redirect_to'), /\/auth\/callback$/)
+    response.end(JSON.stringify({ ...actor, confirmed_at: null, email_confirmed_at: null }))
+  } else if (endpoint.pathname === '/auth/v1/recover') {
+    assert.match(endpoint.searchParams.get('redirect_to'), /\/auth\/callback\?recovery=1$/)
+    response.end('{}')
+  } else if (endpoint.pathname === '/auth/v1/token') {
+    if (endpoint.searchParams.get('grant_type') === 'pkce') {
+      const chunks = []
+      for await (const chunk of request) chunks.push(chunk)
+      const input = JSON.parse(Buffer.concat(chunks).toString())
+      assert.ok(input.code_verifier)
+      if (input.auth_code === 'fixture-signup') emailVerified = true
+      else assert.equal(input.auth_code, 'fixture-recovery')
+    }
+
     response.end(JSON.stringify({ access_token: bearer, refresh_token: 'temporary-test-session', expires_in: 3600, token_type: 'bearer', user: actor }))
   } else if (endpoint.pathname === '/auth/v1/user' && request.headers.authorization === `Bearer ${bearer}`) {
+    if (request.method === 'PUT') passwordUpdated = true
     response.end(JSON.stringify(actor))
   } else if (endpoint.pathname === '/auth/v1/logout') {
     response.statusCode = 204
     response.end()
   } else if (endpoint.pathname === '/rest/v1/profiles') {
-    response.end(JSON.stringify(profile))
+    response.end(JSON.stringify(demoSignup ? { ...profile, role: 'employee', active: false } : profile))
+  } else if (endpoint.pathname === '/rest/v1/rpc/intentos_provision_demo') {
+    response.end(JSON.stringify(demoSignup ? (emailVerified ? actor.id : null) : sharedWorkspace))
+  } else if (endpoint.pathname === '/rest/v1/rpc/intentos_can') {
+    const chunks = []
+    for await (const chunk of request) chunks.push(chunk)
+    const { permission } = JSON.parse(Buffer.concat(chunks).toString())
+    response.end(JSON.stringify(!demoSignup || ['read_business','write_tasks','use_intents','create_reports'].includes(permission)))
+  } else if (endpoint.pathname === '/rest/v1/orders' && demoSignup) {
+    assert.equal(request.headers.authorization, `Bearer ${bearer}`)
+    assert.equal(endpoint.searchParams.get('workspace_id'), `eq.${actor.id}`)
+    response.end(JSON.stringify([{
+      id:'DEMO-ORDER', customer_id:'DEMO-CUSTOMER', amount:25, status:'pending', payment_status:'pending', created_at:new Date().toISOString(),
+    }]))
+  } else if (endpoint.pathname === '/rest/v1/audit_logs' && request.method === 'POST') {
+    response.statusCode = 201
+    response.end()
   } else {
     response.statusCode = 404
     response.end(JSON.stringify({ code: 'PGRST205', message: 'Fixture route not provided' }))
@@ -151,6 +188,43 @@ try {
   await mobile.getByRole('button', { name:'Open navigation' }).click()
   await mobile.getByRole('link', { name:'Intent Command Center', exact:true }).click()
   await mobile.getByRole('heading', { name:'Intent Command Center',level:1 }).waitFor()
+  const signup = await browser.newPage()
+  await signup.goto(base + '/register')
+  await signup.getByLabel('Email address').fill(actor.email)
+  await signup.getByLabel('Password', { exact: true }).fill('integration-fixture')
+  await signup.getByLabel('Confirm password').fill('integration-fixture')
+  await signup.getByRole('button', { name: 'Create account' }).click()
+  await signup.getByText('Check your email to confirm your account.').waitFor()
+  assert.equal(await (await signup.request.get(base + '/api/auth/session')).json(),null)
+  const confirm = await signup.request.get(base + '/auth/callback?code=fixture-signup',{maxRedirects:0})
+  assert.equal(confirm.headers().location,base+'/')
+  await signup.goto(base)
+  await signup.getByText('Demo workspace', { exact: true }).waitFor()
+  const demoSession = await (await signup.request.get(base + '/api/auth/session')).json()
+  assert.equal(demoSession.role,'employee')
+  assert.equal(demoSession.active,true)
+  assert.equal(demoSession.demo,true)
+  assert.equal(await signup.getByText('Workspace access pending').count(),0)
+  const orders = await signup.request.get(base + '/api/orders')
+  assert.equal(orders.status(),200)
+  assert.deepEqual((await orders.json()).map((order)=>order.id),['DEMO-ORDER'])
+  assert.equal((await signup.request.get(base + '/api/audit')).status(),403)
+  await signup.request.post(base + '/api/auth/logout')
+  await signup.goto(base + '/login')
+  await signup.getByRole('button', {name:'Forgot password?'}).click()
+  await signup.getByLabel('Email address').fill(actor.email)
+  await signup.getByRole('button', {name:'Request reset'}).click()
+  await signup.getByText('Password reset requested.',{exact:false}).waitFor()
+  const recover = await signup.request.get(base + '/auth/callback?recovery=1&code=fixture-recovery',{maxRedirects:0})
+  assert.equal(recover.headers().location,base+'/reset-password')
+  await signup.goto(base + '/reset-password')
+  await signup.getByLabel('New password',{exact:true}).fill('updated-fixture-password')
+  await signup.getByLabel('Confirm password',{exact:true}).fill('updated-fixture-password')
+  await signup.getByRole('button',{name:'Update password'}).click()
+  await signup.getByText('Password updated.',{exact:true}).waitFor()
+  assert.equal(passwordUpdated,true)
+  assert.equal(await (await signup.request.get(base + '/api/auth/session')).json(),null)
+  console.log('Passed email registration, PKCE confirmation, demo access, recovery and post-reset sign-out with isolated Auth responses.')
   console.log('Passed protected routes, login/cookie persistence, CSRF rejection, workflow UI with isolated responses, logout, and mobile navigation.')
 } catch (error) {
   console.error(logs)

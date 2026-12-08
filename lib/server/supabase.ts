@@ -45,7 +45,14 @@ export function database() {
 
 export type Database = ReturnType<typeof database>
 export type Profile = { id: string; name: string; role: Role; active: boolean; notifications: boolean; require_review: boolean }
-export type Actor = { db: Database; profile: Profile; email: string }
+export const sharedWorkspace = '00000000-0000-0000-0000-000000000000'
+export type Actor = { db: Database; reader: Awaited<ReturnType<typeof authClient>>; profile: Profile; email: string; workspaceId: string; demo: boolean }
+
+export async function workspaceAccess(db: Database, userId: string) {
+  const { data, error } = await db.rpc('intentos_provision_demo', { actor: userId })
+  dbError(error)
+  return typeof data === 'string' ? data : null
+}
 
 export function dbError(error: { code?: string } | null): void {
   if (!error) return
@@ -54,7 +61,7 @@ export function dbError(error: { code?: string } | null): void {
     case 'P0002': case 'PGRST116': throw new HttpError(404, 'Record not found.')
     case '23505': case '23514': case '40001': throw new HttpError(409, 'The request conflicts with the current record state. Refresh and review it.')
     case '23503': case '22P02': throw new HttpError(400, 'One or more record references are invalid.')
-    case '42P01': case 'PGRST202': case 'PGRST205': throw new HttpError(503, 'Apply the IntentOS database migrations before using this endpoint.')
+    case '42P01': case '42703': case 'PGRST202': case 'PGRST204': case 'PGRST205': throw new HttpError(503, 'Apply the IntentOS database migrations before using this endpoint.')
     default: throw new HttpError(503, 'The database request could not be completed. Try again.')
   }
 }
@@ -67,13 +74,15 @@ export async function signedIn() {
   return { auth, user: data.user }
 }
 
-export async function currentActor(requireActive = true): Promise<Actor> {
+export async function currentActor(): Promise<Actor> {
   const { auth, user } = await signedIn()
   const { data, error } = await auth.from('profiles').select('id,name,role,active,notifications,require_review').eq('id', user.id).single<Profile>()
   dbError(error)
   if (!data) throw new HttpError(503, 'Workspace profile is unavailable.')
-  if (requireActive && !data.active) throw new HttpError(403, 'Your account is awaiting workspace access.')
-  return { db: database(), profile: data, email: user.email ?? '' }
+  const db = database()
+  const workspaceId = await workspaceAccess(db, user.id)
+  if (!workspaceId) throw new HttpError(403, 'Your account is awaiting workspace access.')
+  return { db, reader: auth, profile: data, email: user.email ?? '', workspaceId, demo: workspaceId !== sharedWorkspace }
 }
 
 export async function permitted(actor: Actor, permission: string, audit = true) {

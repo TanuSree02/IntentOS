@@ -14,4 +14,7 @@ psql -X -h "$test_root" -p "$test_port" -U postgres -d postgres -v ON_ERROR_STOP
   -f supabase/migrations/202612070002_execution.sql \
   -f supabase/migrations/202612070003_approval_cancellation.sql \
   -f supabase/seed.synthetic.sql \
-  -f tests/postgres-workflows.sql
+  -f tests/postgres-workflows.sql \
+  -f tests/demo-legacy-fixtures.sql \
+  -f supabase/migrations/202612080004_demo_workspaces.sql \
+  -f tests/demo-workspaces.sql

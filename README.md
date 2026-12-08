@@ -8,20 +8,49 @@ IntentOS is an intent-native business workspace for **SNH-WD-05 · WebIntentOS: 
    - [202612070001_workspace.sql](supabase/migrations/202612070001_workspace.sql)
    - [202612070002_execution.sql](supabase/migrations/202612070002_execution.sql)
    - [202612070003_approval_cancellation.sql](supabase/migrations/202612070003_approval_cancellation.sql)
-2. Optional demo data. Execute [seed.synthetic.sql](supabase/seed.synthetic.sql) in a separate query. The seed uses reserved `DEMO-` IDs and `example.invalid` email addresses. It populates business records only and is safe to rerun on the same demo workspace. The dashboard calculates figures from those records.
+   - [202612080004_demo_workspaces.sql](supabase/migrations/202612080004_demo_workspaces.sql)
+2. Optional synthetic data for the shared workspace. Execute [seed.synthetic.sql](supabase/seed.synthetic.sql) in a separate query. The seed uses reserved `DEMO-` IDs and `example.invalid` email addresses. It populates business records only and is safe to rerun on the same demo workspace. The dashboard calculates figures from those records.
 3. In **Authentication → URL Configuration**, set **Site URL** to `http://localhost:3000` for local development. Allow both `http://localhost:3000/auth/callback` and `http://localhost:3000/auth/callback?recovery=1`. Use the exact deployed origin for the equivalent production entries. Keep the Email provider enabled. With email confirmation or recovery enabled, open the link in the same browser that initiated the flow so the PKCE code verifier is available.
 4. Add the missing values to the existing `.env.local` using [.env.example](.env.example) as a template. Preserve the existing URL and publishable key. In Supabase, copy a **secret** API key for `SUPABASE_SECRET_KEY`. In Google AI Studio, create a Gemini API key in a project with the desired free-tier quota. Set `APP_URL=http://localhost:3000` and visit exactly that origin.
-5. Start the app, register, and confirm your email if required. New users start as **inactive employees**. Activate the first administrator through the SQL Editor after registration. Replace the sample email with the exact registered email.
+5. Start the app, register, and confirm your email. A confirmed public signup opens its private **Demo workspace** as an employee. Only an operator should explicitly grant membership in the shared workspace. To bootstrap a shared administrator, use the SQL Editor after registration and substitute the exact registered email.
 
 ```sql
 update public.profiles p
-set role = 'administrator', active = true
+set role = 'administrator', active = true, demo_enrollment = 'legacy'
 from auth.users u
 where p.id = u.id and lower(u.email) = lower('your-registered-email@example.com')
 returning p.id, p.role, p.active;
 ```
 
-An authorized project operator can provision additional members with the same statement and either `manager` or `employee`. To revoke workspace access, set `active = false` for the exact member. Keep at least one active administrator. Managers and administrators can review sensitive workflow requests from **Notifications → Pending approvals**. Reviewers see the proposed change and affected IDs. Workflow history and output remain private to the owner. Privileged audit readers can view the workspace-wide audit log.
+An authorized project operator can provision additional members with the same statement and either `manager` or `employee`. To revoke shared access, set `active = false` for the exact member. To revoke demo access, set `demo_enrollment = 'disabled'` for the exact profile. These changes retain records and audit history. Keep at least one active administrator. Managers and administrators can review sensitive workflow requests from **Notifications → Pending approvals**. Reviewers see the proposed change and affected IDs. Workflow history and output remain private to the owner. Privileged audit readers can view the workspace-wide audit log.
+
+## Upgrade the deployed workspace
+
+1. Prepare a Vercel release with this code and the existing server environment variables. Set production `APP_URL=https://intent-os-roan.vercel.app`. Keep `SUPABASE_SECRET_KEY` and `GEMINI_API_KEY` server-side.
+2. In Supabase **Authentication → URL Configuration**, set **Site URL** to `https://intent-os-roan.vercel.app` and allow both exact production destinations:
+   - `https://intent-os-roan.vercel.app/auth/callback`
+   - `https://intent-os-roan.vercel.app/auth/callback?recovery=1`
+
+   Keep email confirmation enabled. Use the default confirmation and recovery email links, or templates that forward to these same PKCE callbacks. Users should open the email link in the browser that started the request. Keep the equivalent local entries if needed.
+3. In the same Supabase project, open **SQL Editor → New query**. Paste and run [the complete demo migration](supabase/migrations/202612080004_demo_workspaces.sql) once. The existing three migrations and optional shared seed have already been applied in this deployment. Schedule the migration immediately before promoting the prepared Vercel release. The old build's unscoped service-role data reads will fail closed once the migration takes effect.
+4. Promote the prepared release, then sign up with a new email, open its confirmation link, and verify **Demo workspace** appears. Check that a second newly verified account has separate order and inventory IDs and cannot see the first account's task. Sign out and exercise password recovery using a test account. Existing shared administrators should still see their shared data and approval queue.
+
+Accounts created before the migration retain their current access. If a specific legacy user requests demo access, confirm the account is intended for onboarding and use its exact **Authentication → Users** UUID below. Leave intentionally disabled accounts untouched.
+
+```sql
+update public.profiles p
+set demo_enrollment = 'eligible'
+from auth.users u
+where p.id = u.id
+  and p.id = 'REPLACE_WITH_EXACT_AUTH_USER_UUID'::uuid
+  and u.email_confirmed_at is not null
+  and p.role = 'employee'
+  and not p.active
+  and p.demo_enrollment = 'legacy'
+returning p.id, p.demo_enrollment;
+```
+
+The next authenticated session creates that account's synthetic data. Existing records stay in their original workspace.
 
 ## Run locally
 
@@ -64,7 +93,7 @@ Use **Cmd/Ctrl + K** to submit or navigate. Review the proposed plan, then choos
 - **Execution.** Persisted workflow and step states are protected by short leases. A request runs dependency-ready reads in parallel and processes writes in order. Membership and permissions are checked again before actions. Order status changes require an unexpired approval that matches the affected order and transition. Restocking uses the review preference, deduplicates open tasks, and enforces the stock threshold in the transaction.
 - **Recovery.** Idempotency receipts and state verification are written in the same transaction as the change. Temporary action failures get one bounded automatic retry. Failed steps can be retried independently. Cancellation stops future writes. An already verified write remains visible and auditable. There is no general-purpose automatic rollback across multiple steps.
 - **Measurement.** Sales figures aggregate completed payments in USD. Dates and natural-language periods use UTC. The comparison chart records actual business-page visits and accepted intent submissions per user and day. These are different interaction types and do not establish a causal improvement percentage. Stock charts display a current point until historical snapshots are collected.
-- **Data scope.** This is a single shared business workspace with explicit membership. Intents, workflows, reports, and notifications are owner-scoped. Employees see their own and assigned tasks. Managers and administrators can review the shared task queue, pending approvals, and audit log.
+- **Data scope.** Explicitly activated members retain the shared workspace. A verified public signup gets a personal synthetic catalog, orders, payments, tasks, workflows, and reports. Session-scoped RLS protects business reads. Mutations and workflow leases enforce the workspace ID again in PostgreSQL. Demo employees can read synthetic business data, generate reports, and create tasks, including restocking after selecting Execute. Order mutations, shared approvals, and shared audit browsing remain restricted.
 
 ## API inventory
 

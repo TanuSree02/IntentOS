@@ -17,14 +17,14 @@ type Area = typeof areas[number]['name']
 const roles: Role[] = ['administrator', 'manager', 'employee']
 const operations = ['View business records', 'Create tasks', 'Update order status', 'Approve sensitive actions', 'Manage roles']
 
-export function Settings({ light, theme }: { light: boolean; theme: (value: boolean) => void }) {
+export function Settings({ light, theme, demo }: { light: boolean; theme: (value: boolean) => void; demo: boolean }) {
   const [area, setArea] = useState<Area>('Integrations')
   return <div className="settings-layout"><nav className="settings-nav panel" aria-label="Settings sections">
     {areas.map(({ name, icon: Icon }) => <button key={name} aria-pressed={area === name} className={area === name ? 'settings-nav-active' : ''} onClick={() => setArea(name)}><Icon size={16} />{name}</button>)}
   </nav><section className="settings-main panel"><PanelHead title={area} />
     {area === 'Appearance' ? <div className="settings-body"><p>Choose an appearance for this browser.</p><div className="segment-control">
       <button aria-pressed={!light} onClick={() => theme(false)}>Dark</button><button aria-pressed={light} onClick={() => theme(true)}>Light</button>
-    </div></div> : area === 'Integrations' ? <Integrations /> : area === 'Roles & permissions' ? <Permissions /> : <PreferenceSection key={area} area={area} />}
+    </div></div> : area === 'Integrations' ? <Integrations /> : area === 'Roles & permissions' ? <Permissions /> : <PreferenceSection key={area} area={area} demo={demo} />}
   </section></div>
 }
 
@@ -56,12 +56,12 @@ function Permissions() {
   </>
 }
 
-function PreferenceSection({ area }: { area: 'Profile' | 'Notifications' | 'AI preferences' }) {
+function PreferenceSection({ area, demo }: { area: 'Profile' | 'Notifications' | 'AI preferences'; demo: boolean }) {
   const resource = useResource(workspaceService.preferences)
-  return resource.data ? <PreferenceForm area={area} initial={resource.data} /> : <ResourceState {...resource} empty="Preferences unavailable" />
+  return resource.data ? <PreferenceForm area={area} initial={resource.data} demo={demo} /> : <ResourceState {...resource} empty="Preferences unavailable" />
 }
 
-function PreferenceForm({ area, initial }: { area: 'Profile' | 'Notifications' | 'AI preferences'; initial: Preferences }) {
+function PreferenceForm({ area, initial, demo }: { area: 'Profile' | 'Notifications' | 'AI preferences'; initial: Preferences; demo: boolean }) {
   const [values, setValues] = useState(initial)
   const [busy, setBusy] = useState(false)
   const [state, setState] = useState<{ success?: string; error?: string }>({})
@@ -75,7 +75,8 @@ function PreferenceForm({ area, initial }: { area: 'Profile' | 'Notifications' |
   }}>
     {area === 'Profile' && <><label>Name<input required value={values.name} onChange={(event) => setValues({ ...values, name: event.target.value })} /></label><label>Email<input type="email" readOnly value={values.email} /></label></>}
     {area === 'Notifications' && <label className="check-label"><input type="checkbox" checked={values.notifications} onChange={(event) => setValues({ ...values, notifications: event.target.checked })} /> Receive workspace notifications</label>}
-    {area === 'AI preferences' && <label className="check-label"><input type="checkbox" checked={values.requireReview} onChange={(event) => setValues({ ...values, requireReview: event.target.checked })} /> Request review before executing planned workflows</label>}
+    {area === 'AI preferences' && demo && <p>Demo workflows require you to select Execute. Restocking affects only your synthetic inventory and tasks.</p>}
+    {area === 'AI preferences' && !demo && <label className="check-label"><input type="checkbox" checked={values.requireReview} onChange={(event) => setValues({ ...values, requireReview: event.target.checked })} /> Request review before executing planned workflows</label>}
     <button className="button-primary" disabled={busy}>{busy ? 'Saving…' : 'Save preferences'}</button><Notice {...state} />
   </form>
 }

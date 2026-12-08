@@ -2,7 +2,7 @@
 begin;
 set local timezone='UTC';
 
-insert into auth.users values
+insert into auth.users(id,email) values
  ('11111111-1111-4111-8111-111111111111','manager@example.invalid'),
  ('22222222-2222-4222-8222-222222222222','employee@example.invalid'),
  ('33333333-3333-4333-8333-333333333333','pending@example.invalid');

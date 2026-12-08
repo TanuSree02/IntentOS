@@ -49,7 +49,7 @@ async function collect<T>(page: (from:number,to:number) => Query, paging?: Pagin
 }
 
 export async function orders(actor: Actor, filter: Filter = {}, paging?: Paging) {
-  let q = actor.db.from('orders').select('*,order_items(products(name))').order('created_at', { ascending:paging?.ascending ?? false }).order('id')
+  let q = actor.reader.from('orders').select('*,order_items(products(name))').eq('workspace_id',actor.workspaceId).order('created_at', { ascending:paging?.ascending ?? false }).order('id')
   if (filter.id) q = q.eq('id',filter.id)
   if (filter.customerId) q = q.eq('customer_id',filter.customerId)
   if (filter.status) q = q.eq('status',filter.status)
@@ -60,7 +60,7 @@ export async function orders(actor: Actor, filter: Filter = {}, paging?: Paging)
 }
 
 export async function transactions(actor: Actor, filter: Filter = {}, paging?: Paging) {
-  let q = actor.db.from('transactions').select('*,orders!inner(customer_id)').order('created_at', { ascending:paging?.ascending ?? false }).order('id')
+  let q = actor.reader.from('transactions').select('*,orders!inner(customer_id)').eq('workspace_id',actor.workspaceId).order('created_at', { ascending:paging?.ascending ?? false }).order('id')
   if (filter.id) q = q.eq('id',filter.id)
   if (filter.customerId) q = q.eq('orders.customer_id',filter.customerId)
   if (filter.status) q = q.eq('status',filter.status)
@@ -70,7 +70,7 @@ export async function transactions(actor: Actor, filter: Filter = {}, paging?: P
 }
 
 export async function customers(actor: Actor, filter: Filter = {}, paging?: Paging) {
-  let q = actor.db.from('customers').select('*,orders(amount,payment_status)').order('created_at', { ascending:paging?.ascending ?? false }).order('id')
+  let q = actor.reader.from('customers').select('*,orders(amount,payment_status)').eq('workspace_id',actor.workspaceId).order('created_at', { ascending:paging?.ascending ?? false }).order('id')
   if (filter.id) q = q.eq('id',filter.id)
   if (filter.status) q = q.eq('status',filter.status)
   if (filter.query) q = q.ilike('name',`%${filter.query.replace(/[\\%_]/g,'\\$&')}%`)
@@ -78,7 +78,7 @@ export async function customers(actor: Actor, filter: Filter = {}, paging?: Pagi
 }
 
 export async function inventory(actor: Actor, filter: Filter = {}, paging?: Paging) {
-  let q = actor.db.from('inventory').select('*,products!inner(name,sku,category,unit_price)').order('id',{ascending:paging?.ascending ?? true})
+  let q = actor.reader.from('inventory').select('*,products!inner(name,sku,category,unit_price)').eq('workspace_id',actor.workspaceId).order('id',{ascending:paging?.ascending ?? true})
   if (filter.id) q = q.eq('id',filter.id)
   if (filter.category) q = q.eq('products.category',filter.category)
   const data = (await collect<StockRow>((a,b) => q.range(a,b),filter.lowStock ? undefined : paging)).map(stockView)
@@ -87,7 +87,7 @@ export async function inventory(actor: Actor, filter: Filter = {}, paging?: Pagi
 }
 
 function taskQuery(actor: Actor) {
-  let q = actor.db.from('tasks').select('*').order('created_at',{ascending:false}).order('id')
+  let q = actor.reader.from('tasks').select('*').eq('workspace_id',actor.workspaceId).order('created_at',{ascending:false}).order('id')
   if (actor.profile.role === 'employee') q = q.or(`user_id.eq.${actor.profile.id},assignee_id.eq.${actor.profile.id}`)
   return q
 }
@@ -158,8 +158,8 @@ export async function analytics(actor: Actor, days: number): Promise<Analytics> 
   const from = since(days)
   const [orderRows, payments, tasks, stock, runRows, clicks] = await Promise.all([
     orders(actor,{from}),transactions(actor,{from}),collect<TaskRow>((a,b) => taskQuery(actor).range(a,b)),inventory(actor,{lowStock:true}),
-    collect<{status:string;started_at:string|null;completed_at:string|null;state:{recoveries?:number}}>((a,b) => actor.db.from('workflows').select('status,started_at,completed_at,state').eq('user_id',actor.profile.id).gte('created_at',from).order('id').range(a,b)),
-    collect<{mode:string;created_at:string}>((a,b) => actor.db.from('interaction_events').select('mode,created_at').eq('user_id',actor.profile.id).gte('created_at',from).order('id').range(a,b)),
+    collect<{status:string;started_at:string|null;completed_at:string|null;state:{recoveries?:number}}>((a,b) => actor.db.from('workflows').select('status,started_at,completed_at,state').eq('workspace_id',actor.workspaceId).eq('user_id',actor.profile.id).gte('created_at',from).order('id').range(a,b)),
+    collect<{mode:string;created_at:string}>((a,b) => actor.db.from('interaction_events').select('mode,created_at').eq('workspace_id',actor.workspaceId).eq('user_id',actor.profile.id).gte('created_at',from).order('id').range(a,b)),
   ])
   const byDate = new Map<string,{revenue:number;failures:number;manual:number;intent:number}>()
   for (let i = 0; i < days; i++) {
@@ -179,7 +179,7 @@ export async function analytics(actor: Actor, days: number): Promise<Analytics> 
   const metrics = [...byDate]
   const finished = runRows.filter((r) => r.started_at && r.completed_at)
   const succeeded = finished.filter((r) => r.status==='completed')
-  const pending = await actor.db.from('orders').select('id',{count:'exact',head:true}).eq('status','pending')
+  const pending = await actor.reader.from('orders').select('id',{count:'exact',head:true}).eq('workspace_id',actor.workspaceId).eq('status','pending')
   dbError(pending.error)
   const today = new Date().toISOString().slice(0,10)
   return {
@@ -221,7 +221,7 @@ export async function businessRequest(actor: Actor, path: string[], method: stri
     if (area==='transactions' && !id) return transactions(actor,filter,paging)
     if (area==='inventory' && !id) return inventory(actor,filter,paging)
     if (area==='products' && !id) {
-      let q=actor.db.from('products').select('id,sku,name,category,unit_price').order('id',{ascending:paging?.ascending ?? true})
+      let q=actor.reader.from('products').select('id,sku,name,category,unit_price').eq('workspace_id',actor.workspaceId).order('id',{ascending:paging?.ascending ?? true})
       if (filter.id) q=q.eq('id',filter.id)
       if (filter.category) q=q.eq('category',filter.category)
       const data=await collect<Omit<Product,'unitPrice'> & {unit_price:number}>((a,b)=>q.range(a,b),paging)
@@ -230,6 +230,8 @@ export async function businessRequest(actor: Actor, path: string[], method: stri
     if (area==='customers' && !id) return customers(actor,filter,paging)
     if (area==='customers' && action==='activity') {
       identifier.parse(id)
+      const customer = await rows<{ id:string } | null>(actor.reader.from('customers').select('id').eq('workspace_id',actor.workspaceId).eq('id',id).maybeSingle())
+      if (!customer) throw new HttpError(404,'Customer not found.')
       const [orderList,payments]=await Promise.all([orders(actor,{customerId:id}),transactions(actor,{customerId:id})])
       return {orders:orderList,transactions:payments}
     }
@@ -238,23 +240,23 @@ export async function businessRequest(actor: Actor, path: string[], method: stri
       if (filter.status) q=q.eq('status',taskStatus.parse(filter.status))
       return (await collect<TaskRow>((a,b)=>q.range(a,b),paging)).map(taskView)
     }
-    if (area==='reports' && !id) return (await collect<ReportRow>((a,b)=>actor.db.from('reports').select('id,title,created_at,status,format').eq('user_id',actorId).order('created_at',{ascending:false}).order('id').range(a,b),paging)).map(reportView)
+    if (area==='reports' && !id) return (await collect<ReportRow>((a,b)=>actor.db.from('reports').select('id,title,created_at,status,format').eq('workspace_id',actor.workspaceId).eq('user_id',actorId).order('created_at',{ascending:false}).order('id').range(a,b),paging)).map(reportView)
     if (area==='reports' && id && (action==='preview' || action==='export')) {
-      const report=await rows<ReportRow>(actor.db.from('reports').select('*').eq('id',identifier.parse(id)).eq('user_id',actorId).single())
+      const report=await rows<ReportRow>(actor.db.from('reports').select('*').eq('workspace_id',actor.workspaceId).eq('id',identifier.parse(id)).eq('user_id',actorId).single())
       if (action==='preview') return {title:report.title,...report.snapshot}
       return exportReport(report,reportFormat.parse(url.searchParams.get('format') ?? report.format))
     }
     if (area==='audit' && !id) {
-      let q=actor.db.from('audit_logs').select('*').order('timestamp',{ascending:false}).order('id')
+      let q=actor.reader.from('audit_logs').select('*').eq('workspace_id',actor.workspaceId).order('timestamp',{ascending:false}).order('id')
       if (filter.status) q=q.eq('status',filter.status)
       if (filter.from) q=q.gte('timestamp',filter.from)
       if (filter.to) q=q.lt('timestamp',filter.to)
       return (await collect<AuditRow>((a,b)=>q.range(a,b),paging)).map(auditView)
     }
-    if (area==='activity' && !id) return (await rows<EventRow[]>(actor.db.from('execution_events').select('*').eq('user_id',actorId).order('timestamp',{ascending:false}).limit(30))).map(eventView)
+    if (area==='activity' && !id) return (await rows<EventRow[]>(actor.db.from('execution_events').select('*').eq('workspace_id',actor.workspaceId).eq('user_id',actorId).order('timestamp',{ascending:false}).limit(30))).map(eventView)
     if (area==='notifications' && !id) {
       if (!actor.profile.notifications) return []
-      const events=await rows<EventRow[]>(actor.db.from('execution_events').select('*').eq('user_id',actorId).in('status',['awaiting_approval','failed','completed','blocked']).order('timestamp',{ascending:false}).limit(20))
+      const events=await rows<EventRow[]>(actor.db.from('execution_events').select('*').eq('workspace_id',actor.workspaceId).eq('user_id',actorId).in('status',['awaiting_approval','failed','completed','blocked']).order('timestamp',{ascending:false}).limit(20))
       return events.map((event)=>({id:event.id,title:event.status.replaceAll('_',' '),message:event.message}))
     }
     if (area==='analytics' && !id) return analytics(actor,z.coerce.number().int().min(1).max(90).parse(url.searchParams.get('days') ?? '30'))

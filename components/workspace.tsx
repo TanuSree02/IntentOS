@@ -65,7 +65,7 @@ export function Workspace({ children }: { children: ReactNode }) {
     <aside className={`sidebar ${collapsed ? 'sidebar-collapsed' : ''} ${mobile ? 'sidebar-mobile-open' : ''}`}>
       <div className="brand-row"><Link href="/" className="brand-mark" aria-label="IntentOS overview"><Command size={18} /></Link><Link href="/" className="brand-name">Intent<span>OS</span></Link>
         <button className="icon-button collapse-button" aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} onClick={() => setCollapsed(!collapsed)}>{collapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}</button></div>
-      <div className="workspace-switch"><span className="workspace-avatar"><Sparkles size={13} /></span><span className="workspace-name">Operations workspace</span></div>
+      <div className="workspace-switch"><span className="workspace-avatar"><Sparkles size={13} /></span><span className="workspace-name">{session.data?.demo ? 'Demo workspace' : 'Operations workspace'}</span></div>
       <nav className="side-nav" aria-label="Main navigation">{groups.map((group) => <div className="nav-group" key={group}>
         <div className="nav-label">{group.toUpperCase()}</div>
         {sections.filter((section) => section.group === group).map(({ slug, icon: Icon, label }) => <Link key={slug} href={`/${slug}`}
@@ -88,7 +88,7 @@ export function Workspace({ children }: { children: ReactNode }) {
           {current.slug === '' && <Link className="button-outline" href="/intent"><Sparkles size={15} /> Open command center <ArrowRight size={14} /></Link>}</div>
         {session.data?.active === false ? <section className="panel settings-body"><h2>Workspace access pending</h2><p>A workspace administrator must activate your account before you can access business records.</p></section> :
         current.slug === '' ? <Overview submit={send} /> : current.slug === 'intent' ? <IntentCenter draft={draft} consume={() => setDraft(undefined)} /> :
-          current.slug === 'workflows' ? <WorkflowStudio /> : current.slug === 'settings' ? <Settings light={light} theme={theme} /> : <Records key={current.slug} section={current.slug} />}
+          current.slug === 'workflows' ? <WorkflowStudio /> : current.slug === 'settings' ? <Settings light={light} theme={theme} demo={session.data?.demo === true} /> : <Records key={current.slug} section={current.slug} />}
       </motion.div></div>
     </main>
     {overlay === 'palette' && <Palette close={() => setOverlay(undefined)} send={send} />}

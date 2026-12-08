@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { authClient, HttpError, signedIn, type Profile } from './supabase'
+import { authClient, database, HttpError, sharedWorkspace, signedIn, workspaceAccess, type Profile } from './supabase'
 
 const credentials = z.object({ email: z.email().max(254), password: z.string().min(1).max(128) })
 export const siteUrl = () => {
@@ -22,7 +22,8 @@ function authFailure(error: { status?: number; code?: string }) {
 async function userProfile(auth: Awaited<ReturnType<typeof authClient>>, id: string, email?: string) {
   const { data } = await auth.from('profiles').select('id,name,role,active').eq('id', id).single<Pick<Profile, 'id' | 'name' | 'role' | 'active'>>()
   if (!data) throw new HttpError(503, 'Workspace profile unavailable. Check that database migrations are applied.')
-  return { ...data, email: email ?? '' }
+  const workspace = await workspaceAccess(database(), id)
+  return { ...data, active: workspace !== null, demo: workspace !== null && workspace !== sharedWorkspace, email: email ?? '' }
 }
 
 export async function authRequest(action: string, method: string, body: unknown) {

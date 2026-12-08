@@ -3,7 +3,7 @@ export type PermissionDecision = 'allowed' | 'denied' | 'approval_required' | 'p
 export type WorkflowStatus = 'pending' | 'running' | 'completed' | 'failed' | 'awaiting_approval' | 'retrying' | 'skipped' | 'blocked' | 'cancelled'
 export type ExecutionStatus = WorkflowStatus
 
-export interface User { id: string; name: string; email: string; role: Role; active?: boolean }
+export interface User { id: string; name: string; email: string; role: Role; active?: boolean; demo?: boolean }
 export interface Permission { operation: string; role: Role; decision: PermissionDecision }
 export interface Intent { id: string; objective: string; createdAt: string; workflowId?: string; interpretation?: string; parameters?: Record<string, unknown> }
 export interface WorkflowStep { id: string; workflowId: string; name: string; status: WorkflowStatus; dependencies: string[]; durationMs?: number; input?: unknown; output?: unknown; verification?: string; error?: string }

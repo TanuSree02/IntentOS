@@ -38,14 +38,14 @@ function approvalView(item:ApprovalRow):ApprovalRequest {
 }
 
 async function locate(actor:Actor,id:string) {
-  return rows<RunRow>(actor.db.from('workflows').select('*').eq('id',z.uuid().parse(id)).eq('user_id',actor.profile.id).single())
+  return rows<RunRow>(actor.db.from('workflows').select('*').eq('workspace_id',actor.workspaceId).eq('id',z.uuid().parse(id)).eq('user_id',actor.profile.id).single())
 }
 
 async function runView(actor:Actor,run:RunRow,details=true):Promise<Workflow> {
   const state=run.state
   const [events,approvalList,original]=details ? await Promise.all([
-    rows<EventRow[]>(actor.db.from('execution_events').select('*').eq('workflow_id',run.id).eq('user_id',actor.profile.id).order('timestamp',{ascending:false}).limit(100)),
-    rows<ApprovalRow[]>(actor.db.from('approvals').select('*').eq('workflow_id',run.id).eq('user_id',actor.profile.id).order('expires_at',{ascending:false}).limit(30)),
+    rows<EventRow[]>(actor.db.from('execution_events').select('*').eq('workspace_id',actor.workspaceId).eq('workflow_id',run.id).eq('user_id',actor.profile.id).order('timestamp',{ascending:false}).limit(100)),
+    rows<ApprovalRow[]>(actor.db.from('approvals').select('*').eq('workspace_id',actor.workspaceId).eq('workflow_id',run.id).eq('user_id',actor.profile.id).order('expires_at',{ascending:false}).limit(30)),
     getIntent(actor,run.intent_id),
   ]) : [[],[],undefined]
   const waiting=state.steps.find((step)=>step.status==='awaiting_approval')
@@ -75,7 +75,7 @@ async function runLocked<T>(actor:Actor,id:string,fn:(context:RunContext)=>Promi
   const now=new Date()
   const run=await rows<RunRow|null>(actor.db.from('workflows').update({
     lease_token:lease,lease_until:new Date(now.valueOf()+70000).toISOString(),
-  }).eq('id',z.uuid().parse(id)).eq('user_id',actor.profile.id)
+  }).eq('id',z.uuid().parse(id)).eq('user_id',actor.profile.id).eq('workspace_id',actor.workspaceId)
     .or(`lease_until.is.null,lease_until.lt.${now.toISOString()}`).select('*').maybeSingle())
   if (!run) {
     await locate(actor,id)
@@ -83,7 +83,7 @@ async function runLocked<T>(actor:Actor,id:string,fn:(context:RunContext)=>Promi
   }
   try { return await fn({actor,run,lease}) }
   finally {
-    await actor.db.from('workflows').update({lease_token:null,lease_until:null}).eq('id',id).eq('lease_token',lease)
+    await actor.db.from('workflows').update({lease_token:null,lease_until:null}).eq('workspace_id',actor.workspaceId).eq('id',id).eq('lease_token',lease)
   }
 }
 
@@ -170,8 +170,8 @@ async function doAction(context:RunContext,step:Step,approval:boolean):Promise<{
 
 async function approvalNeeded(context:RunContext,step:Step) {
   const {actor,run}=context
-  if (step.action!=='update_order' && !(step.action==='restock' && actor.profile.require_review)) return false
-  const pending=await rows<ApprovalRow|null>(actor.db.from('approvals').select('*').eq('workflow_id',run.id).eq('step_id',step.id).maybeSingle())
+  if (step.action!=='update_order' && !(step.action==='restock' && !actor.demo && actor.profile.require_review)) return false
+  const pending=await rows<ApprovalRow|null>(actor.db.from('approvals').select('*').eq('workspace_id',actor.workspaceId).eq('workflow_id',run.id).eq('step_id',step.id).maybeSingle())
   if (pending) {
     if (pending.status==='rejected' || Date.parse(pending.expires_at)<=Date.now()) throw new HttpError(409,'Approval was rejected or expired. Submit a fresh objective for review.')
     if (pending.status==='approved') {
@@ -219,7 +219,7 @@ async function execute(context:RunContext) {
   for (const step of state.steps) if (step.status==='running') {step.status='retrying';state.recoveries++}
   await save(context,'Workflow execution started or resumed')
   while (Date.now()<deadline) {
-    const cancellation=await rows<{cancel_requested:boolean}>(actor.db.from('workflows').select('cancel_requested').eq('id',run.id).single())
+    const cancellation=await rows<{cancel_requested:boolean}>(actor.db.from('workflows').select('cancel_requested').eq('workspace_id',actor.workspaceId).eq('id',run.id).single())
     if (cancellation.cancel_requested) {
       await cancel(context)
       return
@@ -255,7 +255,7 @@ async function execute(context:RunContext) {
       try {
         const def=actionContract(step.action)
         await permitted(actor,def.permission,false)
-        const needsApproval=step.action==='update_order' || (step.action==='restock' && actor.profile.require_review)
+        const needsApproval=step.action==='update_order' || (step.action==='restock' && !actor.demo && actor.profile.require_review)
         const outcome=await withActionRetry(()=>doAction(context,step,needsApproval),{
           eligible:def.retry,deadline,onRetry:()=>{state.recoveries++},
         })
@@ -270,7 +270,7 @@ async function execute(context:RunContext) {
     if (failure) state.status=failure.status==='blocked' ? 'blocked' : 'failed'
     await save(context,failure ? `${registry[failure.action].title}: ${failure.error}` : `Verified ${batch.map((step)=>registry[step.action].title).join(', ')}`,failure)
     if (failure) {
-      const cancellation=await rows<{cancel_requested:boolean}>(actor.db.from('workflows').select('cancel_requested').eq('id',run.id).single())
+      const cancellation=await rows<{cancel_requested:boolean}>(actor.db.from('workflows').select('cancel_requested').eq('workspace_id',actor.workspaceId).eq('id',run.id).single())
       if (cancellation.cancel_requested) {
         state.status='running'
         await cancel(context)
@@ -289,17 +289,17 @@ async function cancel(context:RunContext) {
 }
 
 async function getIntent(actor:Actor,id:string) {
-  return rows<IntentRow>(actor.db.from('intents').select('*').eq('id',z.uuid().parse(id)).eq('user_id',actor.profile.id).single())
+  return rows<IntentRow>(actor.db.from('intents').select('*').eq('workspace_id',actor.workspaceId).eq('id',z.uuid().parse(id)).eq('user_id',actor.profile.id).single())
 }
 
 async function submitPlan(actor:Actor,objective:string,key:string) {
-  const prior=await rows<IntentRow|null>(actor.db.from('intents').select('*,workflows(id)').eq('user_id',actor.profile.id).eq('request_id',key).maybeSingle())
+  const prior=await rows<IntentRow|null>(actor.db.from('intents').select('*,workflows(id)').eq('workspace_id',actor.workspaceId).eq('user_id',actor.profile.id).eq('request_id',key).maybeSingle())
   if (prior) {
     if (prior.objective!==objective) throw new HttpError(409,'This request key was used for another objective.')
     const intent=viewIntent(prior)
     return {intent,workflow:await runView(actor,await locate(actor,intent.workflowId!))}
   }
-  const previous=await rows<IntentRow|null>(actor.db.from('intents').select('parameters').eq('user_id',actor.profile.id).order('created_at',{ascending:false}).limit(1).maybeSingle())
+  const previous=await rows<IntentRow|null>(actor.db.from('intents').select('parameters').eq('workspace_id',actor.workspaceId).eq('user_id',actor.profile.id).order('created_at',{ascending:false}).limit(1).maybeSingle())
   const context=previous ? interpretationSchema.safeParse(previous.parameters) : undefined
   let interpreted: Interpretation
   try { interpreted=await interpret(objective,context?.success ? {previous:context.data} : undefined) }
@@ -319,7 +319,7 @@ export async function workflowRequest(actor:Actor,path:string[],method:string,bo
   const [area,id,action,stepId,operation]=path
   await permitted(actor,'use_intents')
   if (area==='intents' && !id && method==='GET') {
-    return (await rows<IntentRow[]>(actor.db.from('intents').select('*,workflows(id)').eq('user_id',actor.profile.id).order('created_at',{ascending:false}).limit(100))).map((item)=>viewIntent(item))
+    return (await rows<IntentRow[]>(actor.db.from('intents').select('*,workflows(id)').eq('workspace_id',actor.workspaceId).eq('user_id',actor.profile.id).order('created_at',{ascending:false}).limit(100))).map((item)=>viewIntent(item))
   }
   if (area==='intents' && !id && method==='POST') {
     const {objective}=z.object({objective:z.string().trim().min(1).max(4000)}).parse(body)
@@ -335,11 +335,11 @@ export async function workflowRequest(actor:Actor,path:string[],method:string,bo
     finally { inFlightPlans.delete(requestId) }
   }
   if (area==='intents' && id && action==='workflow' && method==='POST') {
-    const run=await rows<RunRow>(actor.db.from('workflows').select('*').eq('intent_id',z.uuid().parse(id)).eq('user_id',actor.profile.id).single())
+    const run=await rows<RunRow>(actor.db.from('workflows').select('*').eq('workspace_id',actor.workspaceId).eq('intent_id',z.uuid().parse(id)).eq('user_id',actor.profile.id).single())
     return runView(actor,run)
   }
   if (area==='workflows' && !id && method==='GET') {
-    const list=await rows<RunRow[]>(actor.db.from('workflows').select('*').eq('user_id',actor.profile.id).order('created_at',{ascending:false}).limit(50))
+    const list=await rows<RunRow[]>(actor.db.from('workflows').select('*').eq('workspace_id',actor.workspaceId).eq('user_id',actor.profile.id).order('created_at',{ascending:false}).limit(50))
     return Promise.all(list.map((run)=>runView(actor,run,false)))
   }
   if (area==='workflows' && id && !action && method==='GET') return runView(actor,await locate(actor,id))
@@ -347,7 +347,7 @@ export async function workflowRequest(actor:Actor,path:string[],method:string,bo
     if (action==='cancel') {
       const run=await locate(actor,id)
       if (terminal(run.state.status)) return runView(actor,run)
-      await rows(actor.db.from('workflows').update({cancel_requested:true}).eq('id',id).eq('user_id',actor.profile.id))
+      await rows(actor.db.from('workflows').update({cancel_requested:true}).eq('workspace_id',actor.workspaceId).eq('id',id).eq('user_id',actor.profile.id))
       try { await runLocked(actor,id,cancel) }
       catch(error) {if (!(error instanceof HttpError) || error.status!==409) throw error}
       return runView(actor,await locate(actor,id))
@@ -378,7 +378,7 @@ export async function workflowRequest(actor:Actor,path:string[],method:string,bo
   }
   if (area==='approvals' && !id && method==='GET') {
     await permitted(actor,'approve_changes')
-    const list=await rows<ApprovalRow[]>(actor.db.from('approvals').select('*').eq('status','pending').gt('expires_at',new Date().toISOString()).order('expires_at').limit(50))
+    const list=await rows<ApprovalRow[]>(actor.db.from('approvals').select('*').eq('workspace_id',actor.workspaceId).eq('status','pending').gt('expires_at',new Date().toISOString()).order('expires_at').limit(50))
     return list.map(approvalView)
   }
   if (area==='approvals' && id && ['approve','reject'].includes(action) && method==='POST') {
