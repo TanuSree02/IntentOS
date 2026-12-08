@@ -2,7 +2,6 @@
 
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import Link from 'next/link'
-import { useRouter } from 'next/navigation'
 import { ArrowLeft, ArrowRight, Command, Eye, EyeOff, KeyRound, LockKeyhole, Mail } from 'lucide-react'
 import { ApiError, workspaceService } from '@/lib/services'
 import { message, Notice } from './shared'
@@ -10,7 +9,6 @@ import { message, Notice } from './shared'
 type AuthMode = 'login' | 'register'
 
 export function AuthScreen({ mode }: { mode: AuthMode }) {
-  const router = useRouter()
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [confirmation, setConfirmation] = useState('')
@@ -43,7 +41,7 @@ export function AuthScreen({ mode }: { mode: AuthMode }) {
       } else {
         const result = await workspaceService.authenticate(mode, email.trim(), password)
         if (result.confirmationRequired) setState({ success: 'Check your email to confirm your account.' })
-        else if (result.user) { router.replace('/'); router.refresh() }
+        else if (result.user) window.location.replace('/')
         else throw new Error('Authentication was not confirmed.')
       }
     } catch (error) {

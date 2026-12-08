@@ -97,7 +97,8 @@ export function Workspace({ children }: { children: ReactNode }) {
     {overlay === 'notifications' && <Notifications reviewer={session.data?.active === true && session.data.role !== 'employee'} close={() => setOverlay(undefined)} />}
     {overlay === 'profile' && <Dialog title="Account" onClose={() => setOverlay(undefined)}>
       {session.data ? <><p>{session.data.name} · {session.data.email}</p><button className="button-outline" onClick={async () => {
-        try { if ((await workspaceService.signOut()).signedOut) { session.reload(); setOverlay(undefined); router.refresh() } else setSessionError('Sign-out was not confirmed.') }
+        try { if ((await workspaceService.signOut()).signedOut) window.location.replace('/login')
+          else setSessionError('Sign-out was not confirmed.') }
         catch (error) { setSessionError(message(error)) }
       }}>Sign out</button></> : <div className="button-row"><Link className="button-primary" href="/login">Sign in</Link><Link className="button-outline" href="/register">Create account</Link></div>}
       <Notice error={sessionError} />
